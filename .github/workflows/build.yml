@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/build.yml
       - extra.config
+      - security.sh
 
 permissions:
   contents: read
@@ -15,7 +16,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  SOURCE_COMMIT: 4ab9dab8f909e9b3499e35d89b32d14ee1da80c5
+  SECURITY_COMMIT: 907179cbd514dc1eb4e23b9f31908fe651c57e62
+  SOURCE_COMMIT: c98177b34b330217b1a32b2cb693e44e93dd0a35
 
 jobs:
   firmware:
@@ -23,6 +25,8 @@ jobs:
     timeout-minutes: 330
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Prepare disposable Linux runner
         run: |
           sudo rm -rf /usr/local/lib/android /opt/ghc /usr/share/dotnet
@@ -36,10 +40,11 @@ jobs:
           git remote add origin https://github.com/chasey-dev/immortalwrt-mt798x-rebase.git
           git fetch --depth=1 origin "$SOURCE_COMMIT"
           git checkout --detach FETCH_HEAD
+          bash ../security.sh
           cat > feeds.conf <<'EOF'
-          src-git packages https://github.com/immortalwrt/packages.git^2dba1dd2af3b447faf52f85c0850a6f9667cac17
-          src-git luci https://github.com/immortalwrt/luci.git^c84adb975e207ae8b14982191838ec6218d632cd
-          src-git routing https://github.com/openwrt/routing.git^48c808034414a2112cf9d5261a20a320e8d0d170
+          src-git packages https://github.com/immortalwrt/packages.git^d9d90fbce5d96da98e82d631cdc9601fca70882b
+          src-git luci https://github.com/immortalwrt/luci.git^5dac2a419ba34bf1c300a7aa54e0afc09489515d
+          src-git routing https://github.com/openwrt/routing.git^373928afa46e63cbe273d037397b7ba52a47fb23
           src-git istore https://github.com/istoreos/istore.git^a97ace34f2da358a015b094d326bba2697697f2e
           EOF
           ./scripts/feeds update -a
@@ -48,6 +53,8 @@ jobs:
           rm -f package/feeds/luci/luci-app-weechat
           {
             git rev-parse HEAD
+            echo "security $SECURITY_COMMIT"
+            cat target/linux/generic/kernel-6.12
             for feed in packages luci routing istore; do
               printf '%s ' "$feed"
               git -C "feeds/$feed" rev-parse HEAD
@@ -65,7 +72,7 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
           config = Path('.config').read_text().splitlines()
-          expected = ['TARGET_DEVICE_mediatek_filogic_DEVICE_tenda_be12-pro', 'PACKAGE_kmod-mt7992', 'PACKAGE_kmod-mt_wifi7', 'PACKAGE_mtwifi-cfg-ucode', 'PACKAGE_luci', 'PACKAGE_ppp-mod-pppoe', 'PACKAGE_tailscale', 'PACKAGE_dnsmasq-full', 'PACKAGE_luci-app-store']
+          expected = ['TARGET_DEVICE_mediatek_filogic_DEVICE_tenda_be12-pro', 'PACKAGE_kmod-mt7992', 'PACKAGE_kmod-mt_wifi7', 'PACKAGE_mtwifi-cfg-ucode', 'PACKAGE_luci', 'PACKAGE_ppp-mod-pppoe', 'PACKAGE_tailscale', 'PACKAGE_kmod-tun', 'PACKAGE_uhttpd-mod-ubus', 'PACKAGE_odhcpd-ipv6only', 'PACKAGE_firewall4', 'PACKAGE_dnsmasq-full', 'PACKAGE_luci-app-store']
           missing = [name for name in expected if f'CONFIG_{name}=y' not in config]
           if missing:
               raise SystemExit('Required build components absent: ' + ', '.join(missing))
@@ -78,6 +85,7 @@ jobs:
       - name: Compile firmware
         run: |
           cd openwrt
+          set -o pipefail
           make -j"$(nproc)" V=s 2>&1 | tee build.log || make -j1 V=s 2>&1 | tee -a build.log
       - name: Validate and collect firmware
         run: |
@@ -90,19 +98,31 @@ jobs:
           images = list(root.glob('*tenda_be12-pro*squashfs-sysupgrade.bin'))
           assert len(images) == 1, images
           image = images[0]
+          profiles = json.loads((root/'profiles.json').read_text())
+          assert profiles['linux_kernel']['version'] in ('6.12.122', '6.12.123')
+          profile = profiles['profiles']['tenda_be12-pro']
+          assert 'tenda,be12-pro' in profile['supported_devices']
+          expected = next(i['sha256'] for i in profile['images'] if i['name'] == image.name)
+          assert hashlib.sha256(image.read_bytes()).hexdigest() == expected
           with tarfile.open(image) as archive:
               names = archive.getnames()
               kernel = next(n for n in names if n.endswith('/kernel'))
               content = archive.extractfile(kernel).read()
+              import zlib, struct
+              checksum, size = struct.unpack('<II', content[8:16])
+              assert size == len(content)-16 and checksum == zlib.crc32(content[16:])
+              assert content[16:20].hex() == 'd00dfeed'
+              rootfs = archive.extractfile(next(n for n in names if n.endswith('/root'))).read()
+              assert rootfs.startswith(b'hsqs') and len(rootfs) < 80*1024*1024
               assert content[:4] == b'God1', 'Missing Tenda stock bootloader header'
               assert len(content) <= 0x600000, 'Kernel exceeds BE12 Pro partition'
           for path in root.iterdir():
-              if path.is_file() and ('tenda_be12-pro' in path.name or path.name in ['profiles.json','sha256sums','config.buildinfo','feeds.buildinfo','version.buildinfo']):
+              if path.is_file() and ('tenda_be12-pro' in path.name or path.suffix == '.manifest' or path.name in ['profiles.json','sha256sums','config.buildinfo','feeds.buildinfo','version.buildinfo']):
                   shutil.copy2(path, 'output')
           output = Path('output')
           hashes = [hashlib.sha256(p.read_bytes()).hexdigest() + '  ' + p.name for p in sorted(output.iterdir()) if p.is_file()]
           (output/'LOCAL_SHA256SUMS').write_text('\n'.join(hashes)+'\n')
-          (output/'validation.json').write_text(json.dumps({'device':'tenda,be12-pro','image':image.name,'kernel_bytes':len(content),'kernel_partition_bytes':0x600000,'source_commit':'4ab9dab8f909e9b3499e35d89b32d14ee1da80c5'},indent=2))
+          (output/'validation.json').write_text(json.dumps({'device':'tenda,be12-pro','image':image.name,'kernel_bytes':len(content),'kernel_partition_bytes':0x600000,'kernel':profiles['linux_kernel']['version'],'security_commit':'907179cbd514dc1eb4e23b9f31908fe651c57e62','source_commit':'c98177b34b330217b1a32b2cb693e44e93dd0a35'},indent=2))
           PY
       - name: Upload firmware and build metadata
         uses: actions/upload-artifact@v4
@@ -117,6 +137,7 @@ jobs:
         with:
           name: build-diagnostics
           path: |
+            openwrt/patch-*.log
             openwrt/build.log
             openwrt/build.diffconfig
             openwrt/build-revisions.txt
