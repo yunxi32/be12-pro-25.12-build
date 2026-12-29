@@ -1,0 +1,82 @@
+name: Build Netcore N60 Pro 25.12
+on:
+  workflow_dispatch:
+  push:
+    branches: [security/n60-pro-20261229]
+    paths: [.github/workflows/n60pro.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: n60-pro-25-12
+  cancel-in-progress: false
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    env:
+      BASE: https://downloads.immortalwrt.org/releases/25.12-SNAPSHOT/targets/mediatek/filogic
+      BUILDER: immortalwrt-imagebuilder-25.12-SNAPSHOT-mediatek-filogic.Linux-x86_64.tar.zst
+      BUILDER_SHA: 53563ac517f45b997e90ccd5f569efad324b35488c9c54ea29fc10ff3b11bd1e
+      PROFILE: netcore_n60-pro
+      ADDONS: kmod-usb-net-rndis kmod-usb-net-cdc-ether kmod-usb-net kmod-usb3 kmod-tun tailscale ca-bundle luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn
+    steps:
+      - name: Check the pinned ImmortalWrt ImageBuilder
+        run: |
+          set -euo pipefail
+          mkdir ib output
+          curl --proto '=https' -fsSL --retry 3 --max-time 720 "$BASE/$BUILDER" -o "$BUILDER"
+          echo "$BUILDER_SHA  $BUILDER" | sha256sum -c -
+          tar --zstd --strip-components=1 -xf "$BUILDER" -C ib
+          cd ib
+          grep -qx 'CONFIG_SIGNATURE_CHECK=y' .config
+          cat repositories
+          make info > ../device-info.txt
+          grep -A4 '^netcore_n60-pro:' ../device-info.txt || grep -m 1 'netcore_n60-pro' ../device-info.txt
+      - name: Assemble the N60 Pro image with RNDIS and Tailscale
+        run: |
+          set -euo pipefail
+          cd ib
+          make image PROFILE="$PROFILE" PACKAGES="$ADDONS" | tee ../build.log
+          cd bin/targets/mediatek/filogic
+          sha256sum -c --ignore-missing sha256sums
+          cp *-netcore_n60-pro-squashfs-sysupgrade.itb *.manifest profiles.json sha256sums "$GITHUB_WORKSPACE/output/"
+      - name: Check firmware metadata and installed packages
+        working-directory: output
+        run: |
+          python3 - <<'PY'
+          import os, hashlib, json
+          from pathlib import Path
+          meta = json.loads(Path('profiles.json').read_text())
+          assert meta['target'] == 'mediatek/filogic'
+          assert meta['arch_packages'] == 'aarch64_cortex-a53'
+          assert meta['version_code'] == 'r38521-8ad73ba681'
+          profile = meta['profiles']['netcore_n60-pro']
+          assert profile['supported_devices'] == ['netcore,n60-pro']
+          image, = Path().glob('*-netcore_n60-pro-squashfs-sysupgrade.itb')
+          raw = image.read_bytes()
+          assert 16*1024**2 < len(raw) < 84*1024**2
+          assert raw[:4].hex() == 'd00dfeed' and b'netcore,n60-pro' in raw[-4096:]
+          digest = hashlib.sha256(raw).hexdigest()
+          assert any(im['name']==image.name and im['sha256']==digest for im in profile['images'])
+          manifest, = Path().glob('*.manifest')
+          installed = dict(line.split(' - ',1) for line in manifest.read_text().splitlines() if ' - ' in line)
+          expected = os.environ['ADDONS'].split() + ['dropbear','firewall4','kmod-mt7915e','kmod-mt7986-firmware','mt7986-wo-firmware','wpad-openssl']
+          missing = sorted(set(expected)-installed.keys())
+          assert not missing, missing
+          for pkg, version in {'kernel':'6.12.122~d88507536075219dce107976e254a637','uhttpd':'2026.11.05~93b05e0b','uhttpd-mod-ubus':'2026.11.05~93b05e0b','dnsmasq-full':'2.93-r6','odhcpd-ipv6only':'2026.12.14~f2d9ebda'}.items():
+              assert installed[pkg].startswith(version), (pkg,installed[pkg])
+          for name in ('kmod-usb-net-rndis','kmod-tun','kmod-usb-net-cdc-ether','kmod-mt7915e'):
+              assert installed[name].startswith('6.12.122')
+          result = dict(device='netcore,n60-pro',file=image.name,size=len(raw),sha256=digest,kernel=installed['kernel'],tailscale=installed['tailscale'],builder=os.environ['BUILDER_SHA'])
+          Path('validation.json').write_text(json.dumps(result,indent=2)+'\n')
+          print(result)
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: n60-pro-25.12-firmware
+          path: output/
+          if-no-files-found: error
+          retention-days: 14
