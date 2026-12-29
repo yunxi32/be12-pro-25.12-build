@@ -21,7 +21,7 @@ jobs:
       BUILDER: immortalwrt-imagebuilder-25.12-SNAPSHOT-mediatek-filogic.Linux-x86_64.tar.zst
       BUILDER_SHA: 53563ac517f45b997e90ccd5f569efad324b35488c9c54ea29fc10ff3b11bd1e
       PROFILE: netcore_n60-pro
-      ADDONS: kmod-usb-net-rndis kmod-usb-net-cdc-ether kmod-usb-net kmod-usb3 kmod-tun tailscale ca-bundle luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn
+      ADDONS: kmod-usb-net-rndis kmod-usb-net-cdc-ether kmod-usb-net kmod-usb3 kmod-tun tailscale ca-bundle luci luci-i18n-base-zh-cn luci-i18n-firewall-zh-cn luci-i18n-package-manager-zh-cn luci-app-attendedsysupgrade luci-i18n-attendedsysupgrade-zh-cn owut
     steps:
       - name: Check the pinned ImmortalWrt ImageBuilder
         run: |
