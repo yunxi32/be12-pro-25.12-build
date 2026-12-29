@@ -15,6 +15,11 @@ git restore --source="$SECURITY_COMMIT" --worktree -- \
   "$soc"/patches-6.12/{432-,700-,701-,901-,944-,999-ppe-38-,999-wed-03-,999-wed-04-,999-wed-07-,999-wed-16-}*.patch \
   package/network/services/{dnsmasq,odhcpd,uhttpd,dropbear} \
   package/system/procd package/utils/busybox
+# Since 6.12.119 the kernel provides sk_requests_wifi_status(). Bring in
+# just the matching backports guard without changing the Wi-Fi 7 SDK.
+wifi_guard=package/kernel/mac80211/patches/build/310-backports-handle-sk_requests_wifi_status-upstream-backport.patch
+git restore --source="$SECURITY_COMMIT" --worktree -- "$wifi_guard"
+test "$(git hash-object "$wifi_guard")" = 02dd22c088691a9f2946f1a13f439461b398fc86
 sed -i -E 's/^(CONFIG_WEXT_(CORE|PRIV|PROC|SPY)|CONFIG_WIRELESS_EXT)=y$/# \1 is not set/' "$gen/config-6.12"
 grep -q '^LINUX_VERSION-6.12 = .122$' "$gen/kernel-6.12"
 grep -q '^PKG_SOURCE_VERSION:=93b05e0b' package/network/services/uhttpd/Makefile
