@@ -8,11 +8,11 @@ gen=target/linux/generic
 soc=target/linux/mediatek
 echo "54a10a2debfd00f1a246fd46206c2c7b08b014dcf0c6e693adbb2a33e6df3fad  $soc/dts-ext/mt7987a-tenda-be12-pro.dts" | sha256sum -c -
 # Sync stable fixes without replacing the Wi-Fi 7 SDK, its WEXT settings,
-# target DTS, image format or vendor-specific Ethernet/WED patches.
+# target DTS or image format. Use the matched WED and TTL backports.
 git restore --source="$SECURITY_COMMIT" --worktree -- \
   "$gen"/{kernel-6.12,config-6.12,backport-6.12,pending-6.12,hack-6.12} \
   ":(exclude)$gen/hack-6.12/299-add-wext-kconfig.patch" \
-  "$soc"/patches-6.12/{432-,700-,701-,901-,944-,999-ppe-38-}*.patch \
+  "$soc"/patches-6.12/{432-,700-,701-,901-,944-,999-ppe-38-,999-wed-03-,999-wed-04-,999-wed-07-,999-wed-16-}*.patch \
   package/network/services/{dnsmasq,odhcpd,uhttpd,dropbear} \
   package/system/procd package/utils/busybox
 sed -i -E 's/^(CONFIG_WEXT_(CORE|PRIV|PROC|SPY)|CONFIG_WIRELESS_EXT)=y$/# \1 is not set/' "$gen/config-6.12"
